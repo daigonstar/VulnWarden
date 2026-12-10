@@ -1,0 +1,42 @@
+# Builds the VulnWarden agent from this checkout as an Arch package.
+#
+#   cd agent/packaging/arch && makepkg -si
+#   sudo vulnwarden-agent enrol --server https://<server>:8443 --pin 'sha256//<pin>' --token <token>
+#   sudo vulnwarden-agent install-service
+#
+# The dashboard's "Add device" shows the enrol line with your server's
+# values filled in. An AUR package can follow once releases are tagged.
+
+pkgname=vulnwarden-agent
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="VulnWarden agent: reports installed packages to your VulnWarden server"
+arch=('x86_64' 'aarch64')
+url="https://github.com/daigonstar/VulnWarden"
+license=('AGPL-3.0-only')
+depends=('gcc-libs' 'glibc')
+makedepends=('cargo')
+options=('!lto')
+
+_src="$startdir/../.."
+
+build() {
+	cd "$_src"
+	export RUSTUP_TOOLCHAIN=stable
+	cargo build --release --locked --target-dir "$srcdir/target"
+}
+
+check() {
+	cd "$_src"
+	cargo test --release --locked --target-dir "$srcdir/target"
+}
+
+package() {
+	install -Dm755 "$srcdir/target/release/vulnwarden-agent" "$pkgdir/usr/bin/vulnwarden-agent"
+	install -dm755 "$pkgdir/usr/lib/systemd/system"
+	sed 's|@BIN@|/usr/bin/vulnwarden-agent|' "$_src/packaging/vulnwarden-agent.service" \
+		> "$pkgdir/usr/lib/systemd/system/vulnwarden-agent.service"
+	install -dm755 "$pkgdir/usr/lib/sysusers.d"
+	echo 'u vulnwarden - "VulnWarden agent" /var/lib/vulnwarden /usr/bin/nologin' \
+		> "$pkgdir/usr/lib/sysusers.d/vulnwarden-agent.conf"
+}

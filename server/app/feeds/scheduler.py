@@ -13,7 +13,7 @@ from datetime import timedelta
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from .. import policy
+from .. import devices, policy
 from ..defaults import DEFAULT_SETTINGS
 from ..models import FeedState, Setting
 from .base import Adapter, SyncContext
@@ -139,9 +139,10 @@ class Scheduler:
         with self.session_factory() as session:
             states = {s.source: s for s in session.scalars(select(FeedState))}
             refresh = int(load_settings(session)["feed_refresh_minutes"])
+        ran = False
         for adapter in self.adapters:
             if self._stop.is_set():
-                return
+                break
             with self._lock:
                 forced = adapter.name in self._forced
                 self._forced.discard(adapter.name)
@@ -149,7 +150,10 @@ class Scheduler:
             if state is None:
                 continue
             if forced or is_due(state, adapter, refresh):
-                run_adapter(self.session_factory, adapter)
+                ran = run_adapter(self.session_factory, adapter) or ran
+        if ran:
+            # New vulnerability data: re-check every device against it.
+            devices.rematch_all(self.session_factory)
 
     def _loop(self) -> None:
         while not self._stop.is_set():

@@ -1,0 +1,45 @@
+# On a version tag (v0.3.0, ...), build static agent binaries and attach
+# them, with SHA-256 checksums, to a GitHub release. The server image builds
+# its own copies too, so installing through the dashboard never needs these.
+name: Agent release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout
+      # cannot fetch, so check out with plain git.
+      - name: Checkout
+        working-directory: .
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git -c protocol.version=2 fetch -q --depth=1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Toolchain
+        run: |
+          pip install "ziglang==0.14.*" "cargo-zigbuild==0.24.*"
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      - name: Build
+        working-directory: agent
+        run: |
+          cargo zigbuild --locked --release --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
+          mkdir -p ../dist
+          for arch in x86_64 aarch64; do
+            cp "target/$arch-unknown-linux-musl/release/vulnwarden-agent" "../dist/vulnwarden-agent-$arch"
+          done
+          cd ../dist && sha256sum vulnwarden-agent-* > SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

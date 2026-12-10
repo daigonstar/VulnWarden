@@ -1,7 +1,8 @@
 # VulnWarden: start with `docker compose up -d`, then open http://localhost:8080
 #
-# Only the web port is published. The database is reachable by the server
-# alone, on the internal network.
+# Two ports are published: the dashboard (8080, HTTP) and the agent port
+# (8443, HTTPS) that agents on your devices enrol and report through. The
+# database is reachable by the server alone, on the internal network.
 #
 # Data persistence: by default the database lives in a Docker-managed named
 # volume. To keep it in a folder on the host instead (easier to back up),
@@ -9,14 +10,21 @@
 
 services:
   server:
-    build: ./server
+    build:
+      context: .
+      dockerfile: server/Dockerfile
     image: vulnwarden/server:latest
     restart: unless-stopped
     ports:
       - "${VW_PORT:-8080}:8080"
+      - "${VW_AGENT_PORT:-8443}:8443"
     environment:
       VW_DATABASE_URL: postgresql+psycopg://vulnwarden:${VW_DB_PASSWORD:?set VW_DB_PASSWORD in .env}@db:5432/vulnwarden
       VW_NVD_API_KEY: ${VW_NVD_API_KEY:-}
+      VW_TLS_HOSTNAMES: ${VW_TLS_HOSTNAMES:-}
+      # To use your own certificate on the agent port, mount it and set:
+      # VW_TLS_CERT: /run/secrets/vw-cert.pem
+      # VW_TLS_KEY: /run/secrets/vw-key.pem
     depends_on:
       db:
         condition: service_healthy

@@ -27,6 +27,7 @@ def parse(groups: list[dict]) -> tuple[list[dict], list[dict]]:
             for pkg in g.get("packages") or []:
                 affected.append({"vuln_id": cve, "ecosystem": "arch", "package": pkg,
                                  "introduced": None, "fixed": g.get("fixed"),
+                                 "last_affected": g.get("affected") if status == "open" else None,
                                  "status": status, "advisory": advisory})
             if severity in SEVERITY_ORDER:
                 current = labels.get(cve)

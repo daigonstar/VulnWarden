@@ -1,0 +1,13 @@
+# The image is built from the repository root (server + agent).
+.git
+.github
+.env
+data/
+**/__pycache__
+**/*.pyc
+**/.venv
+**/*.db
+**/*.egg-info
+**/.pytest_cache
+server/tests
+agent/target

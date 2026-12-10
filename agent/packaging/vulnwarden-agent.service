@@ -1,0 +1,43 @@
+[Unit]
+Description=VulnWarden agent (reports installed packages to your VulnWarden server)
+Documentation=https://github.com/daigonstar/VulnWarden
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=@BIN@ run
+User=vulnwarden
+Group=vulnwarden
+Restart=always
+RestartSec=60
+UMask=0077
+
+# The agent only reads package databases and talks to the server. It never
+# installs or changes anything, so it gets a read-only view of the system
+# and no privileges at all.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

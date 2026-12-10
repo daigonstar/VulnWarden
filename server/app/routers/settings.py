@@ -24,6 +24,8 @@ def _check_value(key: str, value: Any) -> None:
         raise HTTPException(422, f"{key} must be {expected.__name__}")
     if expected is int and value < 0:
         raise HTTPException(422, f"{key} must not be negative")
+    if key == "agent_interval_minutes" and not 5 <= value <= 7 * 24 * 60:
+        raise HTTPException(422, "agent_interval_minutes must be between 5 and 10080 (one week)")
     if expected is list and not all(isinstance(v, str) and v.strip() for v in value):
         raise HTTPException(422, f"{key} must be a list of names")
     if expected is dict and not all(

@@ -111,15 +111,17 @@ def parse_record(rec: dict, source: str, category: str,
         for rng in aff.get("ranges") or []:
             if rng.get("type") != "ECOSYSTEM":
                 continue
-            introduced = fixed = None
+            introduced = fixed = last_affected = None
             for ev in rng.get("events") or []:
                 introduced = ev.get("introduced", introduced)
                 fixed = ev.get("fixed", fixed)
+                last_affected = ev.get("last_affected", last_affected)
             if introduced == "0":
                 introduced = None
             for i in ids:
                 affected.append({"vuln_id": i, "ecosystem": ecosystem_key(eco), "package": name,
                                  "introduced": introduced, "fixed": fixed,
+                                 "last_affected": None if fixed else last_affected,
                                  "status": "fixed" if fixed else "open", "advisory": rid})
     scores = []
     # An advisory's rating describes the advisory as a whole; only trust it

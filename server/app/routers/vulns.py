@@ -6,7 +6,7 @@ from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_session
-from ..models import AffectedPackage, FeedState, SeverityBand, Vulnerability, VulnScore
+from ..models import AffectedPackage, Device, DeviceFinding, FeedState, SeverityBand, Vulnerability, VulnScore
 from ..policy import Policy
 from ..remediation import fix_step
 
@@ -23,8 +23,11 @@ SORTS = {
 
 
 def _filters(severity: str | None, kev: bool | None, q: str | None, ecosystem: str | None,
-             due: str | None, published_days: int | None, today: date) -> list:
+             due: str | None, published_days: int | None, today: date,
+             on_devices: bool | None = None) -> list:
     conds = []
+    if on_devices:  # found on at least one enrolled device
+        conds.append(exists().where(DeviceFinding.vuln_id == Vulnerability.id))
     if severity:
         conds.append(Vulnerability.severity.is_(None) if severity == UNSCORED
                      else Vulnerability.severity == severity)
@@ -77,6 +80,7 @@ def list_vulns(
     ecosystem: str | None = Query(None, max_length=100),
     due: DueFilter | None = None,
     published_days: int | None = Query(None, ge=1, le=36500),
+    on_devices: bool | None = None,
     sort: Literal["due", "score", "published", "epss", "id"] = "due",
     order: Literal["asc", "desc"] = "asc",
     page: int = Query(1, ge=1),
@@ -84,7 +88,7 @@ def list_vulns(
     session: Session = Depends(get_session),
 ):
     today = date.today()
-    conds = _filters(severity, kev, q, ecosystem, due, published_days, today)
+    conds = _filters(severity, kev, q, ecosystem, due, published_days, today, on_devices)
     total = session.scalar(select(func.count()).select_from(Vulnerability).where(*conds))
     col = SORTS[sort]
     ordering = col.desc() if order == "desc" else col.asc()
@@ -100,11 +104,12 @@ def summary(
     ecosystem: str | None = Query(None, max_length=100),
     published_days: int | None = Query(None, ge=1, le=36500),
     kev: bool | None = None,
+    on_devices: bool | None = None,
     session: Session = Depends(get_session),
 ):
     """Counts by severity band and by patch due date, for the overview."""
     today = date.today()
-    conds = _filters(None, kev, None, ecosystem, None, published_days, today)
+    conds = _filters(None, kev, None, ecosystem, None, published_days, today, on_devices)
     d = Vulnerability.due_date
     buckets = {
         "overdue": d < today,
@@ -145,7 +150,12 @@ def get_vuln(vuln_id: str, session: Session = Depends(get_session)):
                              .order_by(VulnScore.category, VulnScore.source)).all()
     affected = session.scalars(select(AffectedPackage).where(AffectedPackage.vuln_id == v.id)
                                .order_by(AffectedPackage.ecosystem, AffectedPackage.package)).all()
+    on_devices = session.execute(
+        select(DeviceFinding, Device.hostname).join(Device, Device.id == DeviceFinding.device_id)
+        .where(DeviceFinding.vuln_id == v.id).order_by(Device.hostname, DeviceFinding.package)).all()
     return _row(v) | {
+        "devices": [{"device_id": f.device_id, "hostname": host, "package": f.package,
+                     "installed": f.installed, "fixed": f.fixed, "status": f.status} for f, host in on_devices],
         "description": v.description, "modified": v.modified, "first_seen": v.first_seen,
         "references": v.references or [],
         "kev_added": v.kev_added, "kev_due": v.kev_due, "kev_ransomware": v.kev_ransomware,
