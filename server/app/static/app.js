@@ -4,7 +4,8 @@ const LABELS = {
   kev_patch_days: "Known-exploited patch deadline (days)",
   score_source_priority: "Score source priority (comma separated: distro, cna, nvd, osv)",
   feed_refresh_minutes: "Feed refresh interval (minutes)",
-  stale_upgrade_days: "Flag rolling-release machines not upgraded for (days)",
+  stale_upgrade_days: "Flag Arch machines not fully upgraded for (days)",
+  agent_interval_minutes: "Agent report interval (minutes)",
   label_scores: "Score for sources that only give a label",
   osv_ecosystems: "Extra OSV ecosystems (comma separated, e.g. Alpine, Rocky Linux)",
   ubuntu_releases: "Ubuntu releases to track (comma separated, e.g. 24.04, pro:20.04)",
@@ -59,10 +60,13 @@ function route() {
   const hash = location.hash.slice(1) || "overview";
   const [view, arg] = hash.split("/");
   document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== view));
-  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view || (view === "detail" && a.dataset.view === "vulns")));
+  const navView = { detail: "vulns", device: "devices" }[view] || view;
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === navView));
   if (view === "overview") loadOverview();
   if (view === "vulns") loadVulns();
   if (view === "detail" && arg) loadDetail(decodeURIComponent(arg));
+  if (view === "devices") loadDevices();
+  if (view === "device" && arg) loadDevice(decodeURIComponent(arg));
   if (view === "settings") { loadBands(); loadGeneral(); loadFeeds(); }
 }
 
@@ -86,6 +90,7 @@ function overviewScope() {
   const days = $("#ov-days").value;
   const params = {};
   if (scope === "kev") params.kev = true;
+  else if (scope === "devices") params.on_devices = true;
   else if (scope === "distro") params.ecosystem = "*";
   else if (scope) params.ecosystem = scope;
   if (days) params.published_days = days;
@@ -130,6 +135,7 @@ async function loadOverview() {
 function listScope(scope) {
   const out = {};
   if (scope.kev) out.kev = true;
+  if (scope.on_devices) out.on_devices = true;
   if (scope.ecosystem) out.ecosystem = scope.ecosystem;
   if (scope.published_days) out.published_days = scope.published_days;
   return out;
@@ -144,6 +150,7 @@ function listParams() {
     if (v) p.set(name, v);
   }
   if (form.elements.kev.checked) p.set("kev", "true");
+  if (form.elements.on_devices.checked) p.set("on_devices", "true");
   const [sort, order] = form.elements.sort.value.split(":");
   p.set("sort", sort);
   p.set("order", order);
@@ -202,13 +209,21 @@ async function loadDetail(id) {
       el("td", {}, a.ecosystem), el("td", {}, a.package), el("td", {}, a.status), el("td", { class: "mono" }, a.fixed || "—"),
       el("td", {}, a.fix))))) : el("p", { class: "muted" }, "No distro has published package data for this one yet.");
 
+  const onDevices = v.devices.length ? el("table", {},
+    el("thead", {}, el("tr", {}, ["Device", "Package", "Installed", "Fixed in"].map((h) => el("th", {}, h)))),
+    el("tbody", {}, v.devices.map((d) => el("tr", {},
+      el("td", {}, el("a", { href: `#device/${d.device_id}` }, d.hostname)), el("td", {}, d.package),
+      el("td", { class: "mono" }, d.installed), el("td", { class: "mono" }, d.fixed || (d.status === "wontfix" ? "won't fix" : "no fix yet")))))) : null;
+
   const refs = el("ul", { class: "refs" }, v.references.map((r) => el("li", {}, el("a", { href: r, target: "_blank", rel: "noopener noreferrer" }, r))));
 
   body.replaceChildren(...[
     el("h2", {}, v.id, v.kev ? el("span", { class: "kev-tag" }, "KEV") : null),
     v.title ? el("p", {}, el("strong", {}, v.title)) : null,
     facts, kev,
+    onDevices ? el("div", { class: "callout" }, el("strong", {}, `Found on ${new Set(v.devices.map((d) => d.device_id)).size} of your devices.`)) : null,
     el("p", { class: "desc" }, v.description || "No description yet."),
+    onDevices ? el("h3", {}, "On your devices") : null, onDevices,
     el("h3", {}, "Scores by source"), scores,
     el("h3", {}, "Affected packages and fixes"), fixes,
     v.references.length ? el("h3", {}, "References") : null, v.references.length ? refs : null,
@@ -314,6 +329,151 @@ async function loadFeeds() {
   }));
 }
 
+// ---------- devices ----------
+let agentInfo = null;
+
+async function copyButton(text) {
+  const b = el("button", { type: "button" }, "Copy");
+  b.onclick = async () => {
+    try { await navigator.clipboard.writeText(text); b.textContent = "Copied"; }
+    catch { b.textContent = "Select and copy"; }
+    setTimeout(() => (b.textContent = "Copy"), 2000);
+  };
+  return b;
+}
+
+function cmdBlock(text) {
+  const row = el("div", { class: "cmd-row" }, el("pre", { class: "cmd" }, text));
+  copyButton(text).then((b) => row.append(b));
+  return row;
+}
+
+function sevBadges(bySeverity, bands) {
+  const order = [...bands.map((b) => b.name), "unscored"];
+  return el("span", { class: "sevs" }, order.filter((s) => bySeverity[s]).map((s) =>
+    el("span", { class: "badge", title: s, style: { background: bandColours[s === "unscored" ? "Unscored" : s] || "#6b7280" } }, `${bySeverity[s]} ${s}`)));
+}
+
+function deviceTags(d) {
+  return [
+    d.revoked ? el("span", { class: "tag bad" }, "revoked") : null,
+    !d.revoked && d.stale ? el("span", { class: "tag warn", title: "Missed two check-ins" }, "not reporting") : null,
+    d.reboot_required ? el("span", { class: "tag warn" }, "reboot needed") : null,
+    d.upgrade_stale ? el("span", { class: "tag warn", title: `Last full upgrade ${fmtDate(d.last_full_upgrade)}` }, "not upgraded recently") : null,
+    d.last_seen && !d.has_data ? el("span", { class: "tag", title: "No vulnerability feed covers this OS yet" }, "no data for this OS") : null,
+  ];
+}
+
+async function loadDevices() {
+  if (!agentInfo) agentInfo = await api("/api/agent-info");
+  const form = $("#token-form");
+  if (!form.elements.server_url.value) form.elements.server_url.value = `https://${location.hostname}:${agentInfo.port}`;
+  const data = await api("/api/devices");
+  data.bands.forEach((b) => (bandColours[b.name] = b.colour));
+  $("#dev-note").textContent = data.devices.length
+    ? `${data.devices.length} device${data.devices.length === 1 ? "" : "s"}. Agents report every ${data.interval_minutes} minutes (change it in Settings).`
+    : "No devices yet. Click Add device to install the agent on one.";
+  if (!data.devices.length) $("#enrol-panel").hidden = false;
+  $("#device-table tbody").replaceChildren(...data.devices.map((d) => el("tr", { class: d.revoked ? "muted" : "" },
+    el("td", {}, el("a", { href: `#device/${d.id}` }, d.hostname)),
+    el("td", {}, d.os_name || d.os_id || "—"),
+    el("td", { class: d.stale && !d.revoked ? "hot" : "" }, d.last_seen ? fmtWhen(d.last_seen) : "never"),
+    el("td", {}, d.findings.total ? sevBadges(d.findings.by_severity, data.bands) : el("span", { class: "muted" }, d.last_seen ? "none found" : "—")),
+    el("td", { class: d.findings.overdue ? "hot" : "" }, d.findings.overdue || "·"),
+    el("td", {}, d.findings.fixable || "·"),
+    el("td", {}, deviceTags(d)))));
+  loadTokens();
+}
+
+async function loadTokens() {
+  const tokens = await api("/api/enrolment-tokens");
+  $("#tokens tbody").replaceChildren(...(tokens.length ? tokens.map((t) => el("tr", {},
+    el("td", {}, t.label || el("span", { class: "muted" }, "—")),
+    el("td", {}, fmtWhen(t.created_at)),
+    el("td", {}, fmtWhen(t.expires_at)),
+    el("td", {}, `${t.uses} of ${t.max_uses}`),
+    el("td", {}, el("button", { type: "button", onclick: async () => { await api(`/api/enrolment-tokens/${t.id}`, { method: "DELETE" }); loadTokens(); } }, "Delete")))) :
+    [el("tr", {}, el("td", { colspan: 5, class: "muted" }, "No active tokens."))]));
+}
+
+async function createToken(e) {
+  e.preventDefault();
+  const f = e.target.elements;
+  const out = $("#enrol-result");
+  try {
+    const t = await api("/api/enrolment-tokens", { method: "POST", body: JSON.stringify({
+      label: f.label.value.trim() || null, hours: Number(f.hours.value), max_uses: Number(f.max_uses.value),
+      server_url: f.server_url.value.trim().replace(/\/$/, "") }) });
+    const missing = ["x86_64", "aarch64"].filter((a) => !agentInfo.binaries.includes(a));
+    out.replaceChildren(...[
+      el("p", {}, el("strong", {}, "Run this on the device"), ` (as a user who can sudo). The token works for ${t.max_uses} device${t.max_uses === 1 ? "" : "s"} until ${fmtWhen(t.expires_at)} and is not shown again.`),
+      cmdBlock(t.install_command),
+      el("p", { class: "muted" }, "Needs curl (on Alpine: apk add curl). The pinned key makes curl and the agent refuse any server but this one."),
+      missing.length ? el("p", { class: "error" }, `This server image has no agent build for ${missing.join(", ")}.`) : null,
+      el("details", {}, el("summary", {}, "Already installed the agent another way (e.g. the Arch PKGBUILD)?"), cmdBlock(t.enrol_command))].filter(Boolean));
+    loadTokens();
+  } catch (err) { out.replaceChildren(el("p", { class: "error" }, err.message)); }
+}
+
+async function loadDevice(id) {
+  const body = $("#device-body");
+  body.replaceChildren(el("p", { class: "muted" }, "Loading…"));
+  let d;
+  try { d = await api(`/api/devices/${encodeURIComponent(id)}`); }
+  catch (e) { body.replaceChildren(el("p", { class: "error" }, e.message)); return; }
+  const today = new Date().toISOString().slice(0, 10);
+
+  const facts = el("dl", { class: "facts" },
+    el("dt", {}, "OS"), el("dd", {}, d.os_name || d.os_id || "—", d.ubuntu_pro ? " (Ubuntu Pro)" : ""),
+    el("dt", {}, "Kernel"), el("dd", {}, d.kernel || "—", d.arch ? el("span", { class: "muted" }, ` (${d.arch})`) : ""),
+    el("dt", {}, "Packages"), el("dd", {}, d.package_count ?? "—", d.pkg_format ? el("span", { class: "muted" }, ` (${d.pkg_format})`) : ""),
+    el("dt", {}, "Last report"), el("dd", {}, fmtWhen(d.last_seen), d.last_ip ? el("span", { class: "muted" }, ` from ${d.last_ip}`) : ""),
+    d.pkg_format === "pacman" ? el("dt", {}, "Last full upgrade") : null,
+    d.pkg_format === "pacman" ? el("dd", {}, d.last_full_upgrade ? fmtWhen(d.last_full_upgrade) : "not found in pacman.log") : null,
+    el("dt", {}, "Agent"), el("dd", {}, d.agent_version || "—", el("span", { class: "muted" }, ` enrolled ${fmtDate(d.enrolled_at)}`)),
+    el("dt", {}, "Data used"), el("dd", {}, d.ecosystems.length ? d.ecosystems.join(", ") : "none: no feed covers this OS yet"));
+
+  const fixes = d.fix_commands.length ? [el("h3", {}, "How to fix"),
+    el("p", { class: "muted" }, "Run on the device. This fixes everything that has a fix; see the table for the rest."),
+    ...d.fix_commands.map((c) => cmdBlock(c.command)),
+    d.reboot_required ? el("p", {}, "This device also needs a reboot to finish an earlier upgrade.") : null] : [];
+
+  const table = d.findings.length ? el("table", {},
+    el("thead", {}, el("tr", {}, ["ID", "Severity", "Score", "Patch by", "Package", "Installed", "Fixed in"].map((h) => el("th", {}, h)))),
+    el("tbody", {}, d.findings.map((f) => el("tr", {},
+      el("td", {}, el("a", { href: `#detail/${encodeURIComponent(f.vuln_id)}` }, f.vuln_id), f.kev ? el("span", { class: "kev-tag" }, "KEV") : null),
+      el("td", {}, sevBadge(f.severity)), el("td", {}, fmtScore(f.score)),
+      el("td", { class: f.due_date && f.due_date < today ? "hot" : "" }, fmtDate(f.due_date)),
+      el("td", { title: f.affected_package !== f.package ? `listed under ${f.affected_package}` : "" }, f.package),
+      el("td", { class: "mono" }, f.installed),
+      el("td", { class: "mono", title: f.fix }, f.fixed || (f.status === "wontfix" ? "won't fix" : "no fix yet")))))) :
+    el("p", { class: "muted" }, d.last_seen ? "No known vulnerabilities in the installed packages." : "Waiting for the first report.");
+
+  const revoke = el("button", { type: "button", class: "danger", hidden: d.revoked, onclick: async () => {
+    if (!confirm(`Revoke ${d.hostname}? Its agent will be refused until it is enrolled again.`)) return;
+    await api(`/api/devices/${d.id}/revoke`, { method: "POST" }); loadDevice(d.id);
+  } }, "Revoke");
+  const del = el("button", { type: "button", class: "danger", onclick: async () => {
+    if (!confirm(`Delete ${d.hostname} and its history?`)) return;
+    await api(`/api/devices/${d.id}`, { method: "DELETE" }); location.hash = "#devices";
+  } }, "Delete");
+  const pkgs = el("details", {}, el("summary", {}, "Installed packages"));
+  pkgs.ontoggle = async () => {
+    if (!pkgs.open || pkgs.dataset.loaded) return;
+    pkgs.dataset.loaded = "1";
+    const list = await api(`/api/devices/${d.id}/packages`);
+    pkgs.append(el("table", {}, el("tbody", {}, list.map((p) => el("tr", {}, el("td", {}, p.name), el("td", { class: "mono" }, p.version), el("td", { class: "muted" }, p.source && p.source !== p.name ? `from ${p.source}` : ""))))));
+  };
+
+  body.replaceChildren(...[
+    el("h2", {}, d.hostname, " ", ...deviceTags(d)),
+    facts, ...fixes,
+    el("h3", {}, `Vulnerabilities (${new Set(d.findings.map((f) => f.vuln_id)).size})`), table,
+    pkgs,
+    el("div", { class: "actions" }, revoke, del),
+  ].filter(Boolean));
+}
+
 // ---------- wiring ----------
 let debounce;
 $("#filters").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(() => { page = 1; loadVulns(); }, 300); });
@@ -322,6 +482,8 @@ $("#prev").onclick = () => { page = Math.max(1, page - 1); loadVulns(); };
 $("#next").onclick = () => { page += 1; loadVulns(); };
 $("#ov-scope").onchange = loadOverview;
 $("#ov-days").onchange = loadOverview;
+$("#add-device").onclick = () => { $("#enrol-panel").hidden = !$("#enrol-panel").hidden; };
+$("#token-form").addEventListener("submit", createToken);
 $("#add-band").onclick = () => $("#bands tbody").append(bandRow());
 $("#save-bands").onclick = saveBands;
 window.addEventListener("hashchange", route);

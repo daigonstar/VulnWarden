@@ -12,6 +12,7 @@
   <nav>
     <a href="#overview" data-view="overview">Overview</a>
     <a href="#vulns" data-view="vulns">Vulnerabilities</a>
+    <a href="#devices" data-view="devices">Devices</a>
     <a href="#settings" data-view="settings">Settings</a>
   </nav>
   <span id="version"></span>
@@ -23,6 +24,7 @@
       <label class="inline">Show
         <select id="ov-scope">
           <option value="">all vulnerabilities</option>
+          <option value="devices">found on my devices</option>
           <option value="distro">with distro package data</option>
           <option value="arch">affecting Arch packages</option>
           <option value="kev">known exploited only</option>
@@ -72,6 +74,7 @@
         <option value="365">Last year</option>
       </select>
       <label class="inline"><input type="checkbox" name="kev"> Known exploited</label>
+      <label class="inline"><input type="checkbox" name="on_devices"> On my devices</label>
       <select name="sort">
         <option value="due:asc">Due soonest</option>
         <option value="score:desc">Highest score</option>
@@ -94,6 +97,39 @@
   <section id="detail" class="view" hidden>
     <p><a href="#vulns">&larr; Back to list</a></p>
     <div id="detail-body"></div>
+  </section>
+
+  <section id="devices" class="view" hidden>
+    <div class="row">
+      <h2>Devices</h2>
+      <button id="add-device" type="button" class="primary">Add device</button>
+    </div>
+    <div id="enrol-panel" class="panel" hidden>
+      <h3>Add a device</h3>
+      <p class="muted">Creates a one-time token and the command to run on the device. The agent runs as an unprivileged user and only reads the package list; it never changes anything on the device.</p>
+      <form id="token-form" class="filters">
+        <input name="label" placeholder="Note (optional), e.g. Robb's laptop" maxlength="200" style="width:16rem">
+        <label class="inline">valid for
+          <select name="hours"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="168">7 days</option></select>
+        </label>
+        <label class="inline">devices <input name="max_uses" type="number" min="1" max="1000" value="1" style="width:5rem"></label>
+        <label class="inline">agent address <input name="server_url" style="width:18rem"></label>
+        <button type="submit" class="primary">Create token</button>
+      </form>
+      <div id="enrol-result"></div>
+      <h3>Active tokens</h3>
+      <table id="tokens"><thead><tr><th>Note</th><th>Created</th><th>Expires</th><th>Used</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+    <p id="dev-note" class="muted"></p>
+    <table id="device-table">
+      <thead><tr><th>Device</th><th>OS</th><th>Last report</th><th>Vulnerabilities</th><th>Overdue</th><th>Fixable</th><th>Notes</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <section id="device" class="view" hidden>
+    <p><a href="#devices">&larr; All devices</a></p>
+    <div id="device-body"></div>
   </section>
 
   <section id="settings" class="view" hidden>

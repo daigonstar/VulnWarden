@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# VulnWarden agent for OpenRC systems (Alpine, Gentoo, Artix).
+
+name="vulnwarden-agent"
+description="Reports installed packages to your VulnWarden server"
+command="@BIN@"
+command_args="run"
+command_user="vulnwarden:vulnwarden"
+supervisor="supervise-daemon"
+respawn_delay=60
+output_log="/var/log/vulnwarden-agent.log"
+error_log="/var/log/vulnwarden-agent.log"
+
+depend() {
+	need net
+	after firewall
+}

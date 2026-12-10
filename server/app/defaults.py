@@ -43,6 +43,9 @@ DEFAULT_SETTINGS = {
     # Flag rolling-release machines (e.g. Arch) that have not fully
     # upgraded for this many days.
     "stale_upgrade_days": 14,
+    # How often agents report, in minutes. Devices pick up a change at their
+    # next check-in; one that misses two check-ins is shown as stale.
+    "agent_interval_minutes": 360,
 }
 
 

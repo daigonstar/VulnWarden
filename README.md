@@ -7,8 +7,8 @@ vulnerabilities actually affect your devices and how to fix them.
 
 Linux first (Arch, Debian/Ubuntu, Fedora/RHEL, Alpine), with Windows to follow.
 
-> Status: early development. The server, dashboard and vulnerability feeds
-> are in place. The agent and device scanning come next.
+> Status: early development. The server, dashboard, vulnerability feeds and
+> the Linux agent are in place. Windows support and user accounts come next.
 
 ## Quick start
 
@@ -19,8 +19,14 @@ docker compose up -d
 
 Open http://localhost:8080.
 
-Only the dashboard/API port is published. The database sits on an internal
-network that is not reachable from outside the stack.
+Two ports are published: the dashboard and API on 8080, and the agent port
+on 8443 (HTTPS), which agents on your devices enrol and report through. The
+database sits on an internal network that is not reachable from outside the
+stack.
+
+> The dashboard has no login yet (that comes in step 4), so anyone who can
+> reach port 8080 can use it, including creating enrolment tokens. Keep it
+> on a trusted network for now.
 
 ### Keeping your data
 
@@ -31,6 +37,59 @@ folder on the host instead, set `VW_DATA_PATH` in `.env`:
 ```sh
 VW_DATA_PATH=./data/postgres
 ```
+
+## Adding devices
+
+1. In the dashboard, open **Devices** and click **Add device**. Check the
+   agent address (the name or IP your devices use to reach the server, port
+   8443), then **Create token**.
+2. Run the command it shows on the device. It looks like:
+
+   ```sh
+   curl -fsSL --insecure --pinnedpubkey 'sha256//<server key hash>' \
+     https://vulnwarden.lan:8443/agent/install.sh | sudo sh -s -- --token vwt_...
+   ```
+
+3. The device appears within a minute, with its vulnerabilities and the
+   command that fixes them.
+
+Supported: Arch and derivatives (pacman), Debian, Ubuntu and derivatives
+(dpkg), RHEL, Rocky, Alma and Fedora (rpm), Alpine (apk), on x86_64 and
+aarch64. Fedora reports its packages but no free feed covers it yet.
+
+**What the installer does.** It downloads the agent (a single static
+binary, about 2 MB) from your server, checks its SHA-256, installs it to
+`/usr/local/bin`, enrols the machine, and starts a systemd (or OpenRC)
+service that runs as an unprivileged `vulnwarden` user under a read-only,
+locked-down sandbox. The agent only reads the package database and
+`/etc/os-release`. **It never installs, upgrades or changes anything.**
+Remove it with `sudo vulnwarden-agent uninstall`, and **Revoke** the device
+in the dashboard.
+
+**How the connection is secured.** On first start the server makes its own
+TLS key and certificate and keeps them in the database. The install command
+carries a hash of the server's public key, and both curl and the agent
+refuse any server whose key does not match. (`--insecure` only switches off
+certificate-authority checks; the pin is a stricter check that stays on.)
+The one-time token is swapped for a per-device key at enrolment; the server
+stores only hashes of both. To use your own certificate instead, mount it
+and set `VW_TLS_CERT` and `VW_TLS_KEY`.
+
+**On Arch** you can also build a package from this repository:
+`cd agent/packaging/arch && makepkg -si`, then run the "installed another
+way" command shown under **Add device**.
+
+**How often.** Agents report every 6 hours by default (Settings → *Agent
+report interval*); devices pick up a change at their next check-in. Devices
+are also re-checked whenever the feeds update, so a new advisory shows up
+without waiting for the device.
+
+**What is matched.** The server compares each installed package (and the
+source package it was built from) with the affected and fixed versions in
+the feeds for that exact release, using each package manager's own version
+rules. Arch machines are also flagged when they have not run a full
+`pacman -Syu` for a while (Settings → *stale upgrade days*), and any
+machine that needs a reboot to finish an upgrade is marked.
 
 ## Configuration
 
@@ -118,14 +177,18 @@ VW_DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload --port 8080
 Set `VW_FEEDS_ENABLED=false` to run without downloading feeds. For a quick
 local try-out SQLite works, but the full data set (hundreds of thousands of
 CVEs and over a million package rows) wants PostgreSQL, as in the Compose
-stack.
+stack. `python -m app.serve` starts both ports (dashboard and agent HTTPS),
+as the container does.
 
 ```sh
+cd agent
+cargo test
+cargo run -- scan            # print what this machine would report, send nothing
 ```
 
-```sh
-cd agent && cargo run
-```
+The Docker image builds static agent binaries for x86_64 and aarch64 with
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), so the
+first `docker compose build` takes a few minutes longer.
 
 ## Roadmap
 
@@ -133,7 +196,7 @@ cd agent && cargo run
 2. Vulnerability feeds: NVD, CISA KEV, EPSS, OSV, Arch Security Tracker,
    Debian, Ubuntu and Red Hat advisories, stored per source so no single
    source is relied on
-3. Linux agent and device scanning with fix steps
+3. Linux agent and device scanning with fix steps (done)
 4. Windows support, user accounts and roles, scale testing
 
 ## Licence
