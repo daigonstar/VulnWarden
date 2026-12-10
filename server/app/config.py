@@ -11,6 +11,11 @@ class Config(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VW_")
 
     database_url: str = "sqlite:///./vulnwarden.db"
+    # Run the background feed scheduler. Turn off for tests or for extra
+    # API-only replicas when scaling out.
+    feeds_enabled: bool = True
+    # Optional free NVD API key; raises NVD's rate limit tenfold.
+    nvd_api_key: str | None = None
 
 
 config = Config()

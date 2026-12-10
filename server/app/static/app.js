@@ -2,12 +2,21 @@
 
 const LABELS = {
   kev_patch_days: "Known-exploited patch deadline (days)",
-  score_source_priority: "Score source priority (comma separated)",
+  score_source_priority: "Score source priority (comma separated: distro, cna, nvd, osv)",
   feed_refresh_minutes: "Feed refresh interval (minutes)",
   stale_upgrade_days: "Flag rolling-release machines not upgraded for (days)",
+  label_scores: "Score for sources that only give a label",
+  osv_ecosystems: "Extra OSV ecosystems (comma separated, e.g. Alpine, Rocky Linux)",
+  ubuntu_releases: "Ubuntu releases to track (comma separated, e.g. 24.04, pro:20.04)",
+  redhat_products: "Red Hat products to track (comma separated, e.g. enterprise_linux, rhel_eus)",
 };
+// An array, not an object: numeric-looking object keys would be reordered.
+const DUE_COLUMNS = [["overdue", "Overdue"], ["7", "Within 7 days"], ["30", "8–30 days"], ["90", "31–90 days"], ["later", "Later"], ["none", "No deadline"]];
+const PAGE_SIZE = 50;
 
 const $ = (sel) => document.querySelector(sel);
+let bandColours = {};
+let page = 1;
 
 async function api(path, options = {}) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
@@ -16,56 +25,221 @@ async function api(path, options = {}) {
   return body;
 }
 
+// Build an element; children may be strings or nodes. Text is never parsed as HTML.
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "style") Object.assign(e.style, v);
+    else if (k.startsWith("on")) e[k] = v;
+    else e.setAttribute(k, v);
+  }
+  e.append(...children.flat().filter((c) => c !== null && c !== undefined).map((c) => (c instanceof Node ? c : String(c))));
+  return e;
+}
+
+const fmtDate = (d) => (d ? String(d).slice(0, 10) : "—");
+const fmtScore = (s) => (s === null || s === undefined ? "—" : Number(s).toFixed(1));
+const fmtEpss = (e) => (e === null || e === undefined ? "—" : `${(e * 100).toFixed(e < 0.01 ? 2 : 1)}%`);
+const fmtWhen = (d) => (d ? new Date(d + "Z").toLocaleString() : "never");
+
+function sevBadge(name) {
+  const label = name || "Unscored";
+  return el("span", { class: "badge", style: { background: bandColours[label] || "#6b7280" } }, label);
+}
+
 function status(msg, isError = false) {
-  const el = $("#status");
-  el.textContent = msg;
-  el.className = isError ? "error" : "";
+  const s = $("#status");
+  s.textContent = msg;
+  s.className = isError ? "error" : "";
 }
 
-function show(view) {
+// ---------- routing ----------
+function route() {
+  const hash = location.hash.slice(1) || "overview";
+  const [view, arg] = hash.split("/");
   document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== view));
-  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view || (view === "detail" && a.dataset.view === "vulns")));
+  if (view === "overview") loadOverview();
+  if (view === "vulns") loadVulns();
+  if (view === "detail" && arg) loadDetail(decodeURIComponent(arg));
+  if (view === "settings") { loadBands(); loadGeneral(); loadFeeds(); }
 }
 
-function bandRow(b = { name: "", min_score: 0, max_score: 0, patch_days: 30, colour: "#6b7280" }) {
-  const tr = document.createElement("tr");
-  tr.innerHTML = `
-    <td><input name="name" required></td>
-    <td><input name="min_score" type="number" step="0.1" min="0" max="10"></td>
-    <td><input name="max_score" type="number" step="0.1" min="0" max="10"></td>
-    <td><input name="patch_days" type="number" min="0"></td>
-    <td><input name="colour" type="color"></td>
-    <td><button type="button" class="remove">Remove</button></td>`;
-  for (const k of ["name", "min_score", "max_score", "patch_days", "colour"]) tr.querySelector(`[name=${k}]`).value = b[k];
-  tr.querySelector(".remove").onclick = () => tr.remove();
-  return tr;
+function goToList(filters) {
+  const form = $("#filters");
+  form.reset();
+  for (const [k, v] of Object.entries(filters)) {
+    const input = form.elements[k];
+    if (!input) continue;
+    if (input.type === "checkbox") input.checked = Boolean(v);
+    else input.value = v;
+  }
+  page = 1;
+  location.hash = "#vulns";
+  if (location.hash === "#vulns") loadVulns();
 }
 
-function renderCards(bands) {
-  const box = $("#band-cards");
-  box.replaceChildren(...bands.map((b) => {
-    const d = document.createElement("div");
-    d.className = "card";
-    d.style.borderColor = b.colour;
-    const h = document.createElement("h3");
-    h.textContent = b.name;
-    const p = document.createElement("div");
-    p.className = "muted";
-    p.textContent = `Score ${b.min_score}–${b.max_score} · patch within ${b.patch_days} days`;
-    d.append(h, p);
-    return d;
+// ---------- overview ----------
+function overviewScope() {
+  const scope = $("#ov-scope").value;
+  const days = $("#ov-days").value;
+  const params = {};
+  if (scope === "kev") params.kev = true;
+  else if (scope === "distro") params.ecosystem = "*";
+  else if (scope) params.ecosystem = scope;
+  if (days) params.published_days = days;
+  return params;
+}
+
+async function loadOverview() {
+  const scope = overviewScope();
+  const [sum, feeds] = await Promise.all([api(`/api/vulns/summary?${new URLSearchParams(scope)}`), api("/api/feeds")]);
+  sum.groups.forEach((g) => (bandColours[g.severity === "unscored" ? "Unscored" : g.severity] = g.colour));
+  $("#ov-note").textContent = sum.last_sync
+    ? `${sum.total.toLocaleString()} vulnerabilities in this view. Feeds last updated ${fmtWhen(sum.last_sync)}.`
+    : "No feed has finished syncing yet. The first full download takes a while (NVD alone is about half an hour without an API key).";
+
+  $("#sev-cards").replaceChildren(...sum.groups.filter((g) => g.total || g.severity !== "unscored").map((g) => {
+    const sev = g.severity === "unscored" ? "unscored" : g.severity;
+    return el("a", { class: "card", href: "#vulns", style: { borderColor: g.colour },
+      onclick: (e) => { e.preventDefault(); goToList({ ...listScope(scope), severity: sev }); } },
+      el("h3", {}, g.severity === "unscored" ? "Unscored" : g.severity),
+      el("div", { class: "big" }, g.total.toLocaleString()),
+      el("div", { class: "muted" }, g.patch_days !== null ? `patch within ${g.patch_days} days` : "no score from any source yet"),
+      g.kev ? el("div", { class: "kev" }, `${g.kev.toLocaleString()} known exploited`) : null);
   }));
+
+  const keys = DUE_COLUMNS.map(([k]) => k);
+  const head = el("tr", {}, el("th", {}, "Severity"), DUE_COLUMNS.map(([, label]) => el("th", {}, label)));
+  const rows = sum.groups.filter((g) => g.total).map((g) => {
+    const sev = g.severity;
+    return el("tr", {}, el("td", {}, sevBadge(sev === "unscored" ? null : sev)),
+      keys.map((k) => el("td", { class: k === "overdue" && g.due[k] ? "hot" : "" },
+        g.due[k] ? el("a", { href: "#vulns", onclick: (e) => { e.preventDefault(); goToList({ ...listScope(scope), severity: sev, due: k }); } }, g.due[k].toLocaleString()) : "·")));
+  });
+  const total = el("tr", { class: "total" }, el("td", {}, "Total"), keys.map((k) => el("td", {}, sum.due[k].toLocaleString())));
+  $("#due-table").replaceChildren(el("thead", {}, head), el("tbody", {}, rows, total));
+
+  $("#feed-summary").replaceChildren(el("tbody", {}, feeds.map((f) => el("tr", {},
+    el("td", {}, el("a", { href: f.url, target: "_blank", rel: "noopener" }, f.title)),
+    el("td", { class: "muted" }, f.enabled ? (f.running ? "syncing now…" : `updated ${fmtWhen(f.last_success)}`) : "disabled"),
+    el("td", { class: "error" }, f.last_error ? "last run failed (see Settings)" : "")))));
+}
+
+function listScope(scope) {
+  const out = {};
+  if (scope.kev) out.kev = true;
+  if (scope.ecosystem) out.ecosystem = scope.ecosystem;
+  if (scope.published_days) out.published_days = scope.published_days;
+  return out;
+}
+
+// ---------- vulnerability list ----------
+function listParams() {
+  const form = $("#filters");
+  const p = new URLSearchParams();
+  for (const name of ["q", "severity", "due", "ecosystem", "published_days"]) {
+    const v = form.elements[name].value.trim();
+    if (v) p.set(name, v);
+  }
+  if (form.elements.kev.checked) p.set("kev", "true");
+  const [sort, order] = form.elements.sort.value.split(":");
+  p.set("sort", sort);
+  p.set("order", order);
+  p.set("page", page);
+  p.set("page_size", PAGE_SIZE);
+  return p;
+}
+
+async function loadVulns() {
+  const data = await api(`/api/vulns?${listParams()}`);
+  const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
+  $("#vuln-count").textContent = `${data.total.toLocaleString()} matching`;
+  $("#page-info").textContent = `Page ${page} of ${pages.toLocaleString()}`;
+  $("#prev").disabled = page <= 1;
+  $("#next").disabled = page >= pages;
+  const today = new Date().toISOString().slice(0, 10);
+  $("#vuln-table tbody").replaceChildren(...data.items.map((v) => el("tr", {},
+    el("td", {}, el("a", { href: `#detail/${encodeURIComponent(v.id)}` }, v.id), v.kev ? el("span", { class: "kev-tag", title: "Known exploited (CISA KEV)" }, "KEV") : null),
+    el("td", {}, sevBadge(v.severity)),
+    el("td", { title: v.score_source ? `from ${v.score_source}` : "" }, fmtScore(v.score)),
+    el("td", {}, fmtEpss(v.epss)),
+    el("td", {}, fmtDate(v.published)),
+    el("td", { class: v.due_date && v.due_date < today ? "hot" : "" }, fmtDate(v.due_date)),
+    el("td", { class: "summary" }, v.title || v.summary))));
+}
+
+// ---------- detail ----------
+async function loadDetail(id) {
+  const body = $("#detail-body");
+  body.replaceChildren(el("p", { class: "muted" }, "Loading…"));
+  let v;
+  try { v = await api(`/api/vulns/${encodeURIComponent(id)}`); }
+  catch (e) { body.replaceChildren(el("p", { class: "error" }, e.message)); return; }
+
+  const facts = el("dl", { class: "facts" },
+    el("dt", {}, "Severity"), el("dd", {}, sevBadge(v.severity), ` score ${fmtScore(v.score)}`, v.score_source ? el("span", { class: "muted" }, ` (from ${v.score_source})`) : ""),
+    el("dt", {}, "Patch by"), el("dd", {}, fmtDate(v.due_date), v.patch_days !== null ? el("span", { class: "muted" }, ` (${v.patch_days} day window)`) : ""),
+    el("dt", {}, "Published"), el("dd", {}, fmtDate(v.published)),
+    el("dt", {}, "EPSS"), el("dd", {}, fmtEpss(v.epss), v.epss_percentile !== null ? el("span", { class: "muted" }, ` (percentile ${(v.epss_percentile * 100).toFixed(0)})`) : ""));
+
+  const kev = v.kev ? el("div", { class: "callout" },
+    el("strong", {}, "Known exploited (CISA KEV). "),
+    `Added ${fmtDate(v.kev_added)}, CISA due date ${fmtDate(v.kev_due)}.`,
+    v.kev_ransomware ? " Used in ransomware campaigns." : "",
+    v.kev_action ? el("p", {}, v.kev_action) : null) : null;
+
+  const scores = el("table", {},
+    el("thead", {}, el("tr", {}, ["Source", "Kind", "CVSS", "Vector", "Label", "Score used"].map((h) => el("th", {}, h)))),
+    el("tbody", {}, v.scores.map((s) => el("tr", { class: s.used ? "used" : "" },
+      el("td", {}, s.source), el("td", {}, s.category), el("td", {}, s.base_score !== null ? `${s.base_score} (v${s.cvss_version})` : "—"),
+      el("td", { class: "mono" }, s.vector || "—"), el("td", {}, s.label || "—"), el("td", {}, fmtScore(s.effective), s.used ? " ✓" : "")))));
+
+  const fixes = v.affected.length ? el("table", {},
+    el("thead", {}, el("tr", {}, ["Distro", "Package", "Status", "Fixed in", "How to fix"].map((h) => el("th", {}, h)))),
+    el("tbody", {}, v.affected.map((a) => el("tr", {},
+      el("td", {}, a.ecosystem), el("td", {}, a.package), el("td", {}, a.status), el("td", { class: "mono" }, a.fixed || "—"),
+      el("td", {}, a.fix))))) : el("p", { class: "muted" }, "No distro has published package data for this one yet.");
+
+  const refs = el("ul", { class: "refs" }, v.references.map((r) => el("li", {}, el("a", { href: r, target: "_blank", rel: "noopener noreferrer" }, r))));
+
+  body.replaceChildren(...[
+    el("h2", {}, v.id, v.kev ? el("span", { class: "kev-tag" }, "KEV") : null),
+    v.title ? el("p", {}, el("strong", {}, v.title)) : null,
+    facts, kev,
+    el("p", { class: "desc" }, v.description || "No description yet."),
+    el("h3", {}, "Scores by source"), scores,
+    el("h3", {}, "Affected packages and fixes"), fixes,
+    v.references.length ? el("h3", {}, "References") : null, v.references.length ? refs : null,
+  ].filter(Boolean));
+}
+
+// ---------- settings ----------
+function bandRow(b = { name: "", min_score: 0, max_score: 0, patch_days: 30, colour: "#6b7280" }) {
+  const tr = el("tr", {},
+    el("td", {}, el("input", { name: "name", required: true })),
+    el("td", {}, el("input", { name: "min_score", type: "number", step: "0.1", min: "0", max: "10" })),
+    el("td", {}, el("input", { name: "max_score", type: "number", step: "0.1", min: "0", max: "10" })),
+    el("td", {}, el("input", { name: "patch_days", type: "number", min: "0" })),
+    el("td", {}, el("input", { name: "colour", type: "color" })),
+    el("td", {}, el("button", { type: "button", onclick: () => tr.remove() }, "Remove")));
+  for (const k of ["name", "min_score", "max_score", "patch_days", "colour"]) tr.querySelector(`[name=${k}]`).value = b[k];
+  return tr;
 }
 
 async function loadBands() {
   const bands = await api("/api/severity-bands");
+  bands.forEach((b) => (bandColours[b.name] = b.colour));
   $("#bands tbody").replaceChildren(...bands.map(bandRow));
-  renderCards(bands);
+  const sel = $("#filters").elements.severity;
+  const current = sel.value;
+  sel.replaceChildren(el("option", { value: "" }, "Any severity"), ...bands.map((b) => el("option", { value: b.name }, b.name)), el("option", { value: "unscored" }, "Unscored"));
+  sel.value = current;
 }
 
 async function saveBands() {
-  const rows = [...$("#bands tbody").rows];
-  const bands = rows.map((tr, i) => ({
+  const bands = [...$("#bands tbody").rows].map((tr, i) => ({
     name: tr.querySelector("[name=name]").value.trim(),
     min_score: Number(tr.querySelector("[name=min_score]").value),
     max_score: Number(tr.querySelector("[name=max_score]").value),
@@ -74,8 +248,16 @@ async function saveBands() {
     rank: i + 1,
   }));
   try {
-    renderCards(await api("/api/severity-bands", { method: "PUT", body: JSON.stringify(bands) }));
-    status("Bands saved.");
+    await api("/api/severity-bands", { method: "PUT", body: JSON.stringify(bands) });
+    status("Bands saved. Severities and deadlines are being recalculated.");
+    loadBands();
+  } catch (e) { status(e.message, true); }
+}
+
+async function saveSetting(key, value, label) {
+  try {
+    await api(`/api/settings/${key}`, { method: "PUT", body: JSON.stringify(value) });
+    status(`Saved ${label}.`);
   } catch (e) { status(e.message, true); }
 }
 
@@ -84,25 +266,66 @@ async function loadGeneral() {
   const form = $("#general");
   form.replaceChildren();
   for (const [key, value] of Object.entries(settings)) {
-    const label = document.createElement("label");
-    const span = document.createElement("span");
-    span.textContent = LABELS[key] || key;
-    const input = document.createElement("input");
-    input.value = Array.isArray(value) ? value.join(", ") : value;
-    input.onchange = async () => {
-      const v = Array.isArray(value) ? input.value.split(",").map((s) => s.trim()).filter(Boolean) : Number(input.value);
-      try { await api(`/api/settings/${key}`, { method: "PUT", body: JSON.stringify(v) }); status(`Saved ${span.textContent}.`); }
-      catch (e) { status(e.message, true); }
-    };
-    label.append(span, input);
-    form.append(label);
+    const label = LABELS[key] || key;
+    let input;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      // Small key/number maps (label_scores) get one number box per key.
+      input = el("div", { class: "kv" }, Object.entries(value).map(([k, n]) => {
+        const box = el("input", { type: "number", step: "0.1", min: "0", max: "10", "data-key": k });
+        box.value = n;
+        return el("label", { class: "inline" }, k, box);
+      }));
+      input.onchange = () => {
+        const next = {};
+        input.querySelectorAll("input").forEach((b) => (next[b.dataset.key] = Number(b.value)));
+        saveSetting(key, next, label);
+      };
+    } else {
+      input = el("input");
+      input.value = Array.isArray(value) ? value.join(", ") : value;
+      input.onchange = () => saveSetting(key, Array.isArray(value)
+        ? input.value.split(",").map((s) => s.trim()).filter(Boolean)
+        : Number(input.value), label);
+    }
+    form.append(el("label", {}, el("span", {}, label), input));
   }
 }
 
-window.addEventListener("hashchange", () => show(location.hash.slice(1) || "overview"));
+async function loadFeeds() {
+  const feeds = await api("/api/feeds");
+  $("#feeds tbody").replaceChildren(...feeds.map((f) => {
+    const toggle = el("input", { type: "checkbox" });
+    toggle.checked = f.enabled;
+    toggle.onchange = async () => {
+      try { await api(`/api/feeds/${f.source}`, { method: "PUT", body: JSON.stringify({ enabled: toggle.checked }) }); status(`${f.title} ${toggle.checked ? "enabled" : "disabled"}.`); }
+      catch (e) { status(e.message, true); }
+    };
+    const sync = el("button", { type: "button", onclick: async () => {
+      try { await api(`/api/feeds/${f.source}/sync`, { method: "POST" }); status(`${f.title} queued for sync.`); setTimeout(loadFeeds, 3000); }
+      catch (e) { status(e.message, true); }
+    } }, "Sync now");
+    return el("tr", {},
+      el("td", {}, el("a", { href: f.url, target: "_blank", rel: "noopener" }, f.title)),
+      el("td", {}, toggle),
+      el("td", {}, fmtWhen(f.last_success)),
+      el("td", {}, f.last_count !== null ? f.last_count.toLocaleString() : "—"),
+      el("td", { class: f.last_error ? "error" : "muted", title: f.last_error || "" }, f.running ? "syncing…" : f.last_error ? `failed: ${f.last_error.slice(0, 80)}` : "ok"),
+      el("td", {}, sync));
+  }));
+}
+
+// ---------- wiring ----------
+let debounce;
+$("#filters").addEventListener("input", () => { clearTimeout(debounce); debounce = setTimeout(() => { page = 1; loadVulns(); }, 300); });
+$("#filters").addEventListener("submit", (e) => e.preventDefault());
+$("#prev").onclick = () => { page = Math.max(1, page - 1); loadVulns(); };
+$("#next").onclick = () => { page += 1; loadVulns(); };
+$("#ov-scope").onchange = loadOverview;
+$("#ov-days").onchange = loadOverview;
 $("#add-band").onclick = () => $("#bands tbody").append(bandRow());
 $("#save-bands").onclick = saveBands;
-show(location.hash.slice(1) || "overview");
+window.addEventListener("hashchange", route);
+
 api("/api/health").then((h) => ($("#version").textContent = `v${h.version}`));
-loadBands();
-loadGeneral();
+api("/api/ecosystems").then((names) => $("#ecosystems").replaceChildren(...names.map((n) => el("option", { value: n }))));
+loadBands().then(route);

@@ -11,20 +11,94 @@
   <h1>VulnWarden</h1>
   <nav>
     <a href="#overview" data-view="overview">Overview</a>
+    <a href="#vulns" data-view="vulns">Vulnerabilities</a>
     <a href="#settings" data-view="settings">Settings</a>
   </nav>
   <span id="version"></span>
 </header>
 <main>
   <section id="overview" class="view">
-    <h2>Overview</h2>
-    <p class="muted">Vulnerability feeds and device scanning arrive in the next steps. Severity bands below show how findings will be grouped.</p>
-    <div id="band-cards" class="cards"></div>
+    <div class="row">
+      <h2>Overview</h2>
+      <label class="inline">Show
+        <select id="ov-scope">
+          <option value="">all vulnerabilities</option>
+          <option value="distro">with distro package data</option>
+          <option value="arch">affecting Arch packages</option>
+          <option value="kev">known exploited only</option>
+        </select>
+      </label>
+      <label class="inline">published in the last
+        <select id="ov-days">
+          <option value="30">30 days</option>
+          <option value="90">90 days</option>
+          <option value="365">year</option>
+          <option value="">any time</option>
+        </select>
+      </label>
+    </div>
+    <p class="muted" id="ov-note"></p>
+    <div id="sev-cards" class="cards"></div>
+
+    <h2>By patch due date</h2>
+    <p class="muted">Deadline = publication date + the band's patch window (shorter for known-exploited). Click a number to see the list.</p>
+    <table id="due-table" class="matrix"></table>
+
+    <h2>Feeds</h2>
+    <table id="feed-summary"></table>
+  </section>
+
+  <section id="vulns" class="view" hidden>
+    <h2>Vulnerabilities</h2>
+    <form id="filters" class="filters">
+      <input name="q" placeholder="Search CVE id or text" type="search">
+      <select name="severity"><option value="">Any severity</option></select>
+      <select name="due">
+        <option value="">Any due date</option>
+        <option value="overdue">Overdue</option>
+        <option value="7">Due within 7 days</option>
+        <option value="30">Due within 30 days</option>
+        <option value="90">Due within 90 days</option>
+        <option value="later">Due later</option>
+        <option value="none">No deadline (unscored)</option>
+      </select>
+      <input name="ecosystem" placeholder="Distro, e.g. arch, debian:trixie, * for any" list="ecosystems">
+      <datalist id="ecosystems"></datalist>
+      <select name="published_days">
+        <option value="">Published any time</option>
+        <option value="7">Last 7 days</option>
+        <option value="30">Last 30 days</option>
+        <option value="90">Last 90 days</option>
+        <option value="365">Last year</option>
+      </select>
+      <label class="inline"><input type="checkbox" name="kev"> Known exploited</label>
+      <select name="sort">
+        <option value="due:asc">Due soonest</option>
+        <option value="score:desc">Highest score</option>
+        <option value="epss:desc">Most likely exploited (EPSS)</option>
+        <option value="published:desc">Newest</option>
+      </select>
+    </form>
+    <p id="vuln-count" class="muted"></p>
+    <table id="vuln-table">
+      <thead><tr><th>ID</th><th>Severity</th><th>Score</th><th>EPSS</th><th>Published</th><th>Patch by</th><th>Summary</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="actions pager">
+      <button id="prev" type="button">Previous</button>
+      <span id="page-info" class="muted"></span>
+      <button id="next" type="button">Next</button>
+    </div>
+  </section>
+
+  <section id="detail" class="view" hidden>
+    <p><a href="#vulns">&larr; Back to list</a></p>
+    <div id="detail-body"></div>
   </section>
 
   <section id="settings" class="view" hidden>
     <h2>Severity bands and patch deadlines</h2>
-    <p class="muted">Scores are normalised to 0–10 whatever source they come from. Ranges must not overlap.</p>
+    <p class="muted">Scores are normalised to 0–10 whatever source they come from. Ranges must not overlap. Saving re-applies the bands to every stored vulnerability.</p>
     <table id="bands">
       <thead><tr><th>Name</th><th>Min score</th><th>Max score</th><th>Patch within (days)</th><th>Colour</th><th></th></tr></thead>
       <tbody></tbody>
@@ -37,6 +111,13 @@
     <h2>General</h2>
     <form id="general"></form>
     <p id="status" role="status"></p>
+
+    <h2>Feeds</h2>
+    <p class="muted">Each source is stored separately, so turning one off only removes its future updates.</p>
+    <table id="feeds">
+      <thead><tr><th>Source</th><th>Enabled</th><th>Last success</th><th>Records</th><th>Status</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
   </section>
 </main>
 <script src="app.js"></script>

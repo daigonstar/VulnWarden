@@ -1,19 +1,6 @@
-import os
+from fastapi.testclient import TestClient
 
-os.environ["VW_DATABASE_URL"] = "sqlite://"
-
-from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy.pool import StaticPool  # noqa: E402
-
-from app import db  # noqa: E402
-
-# One shared in-memory database for every connection in the test run.
-db.engine = db.create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-db.SessionLocal.configure(bind=db.engine)
-
-import app.main as main  # noqa: E402
-
-main.engine = db.engine
+import app.main as main
 
 
 def client():
