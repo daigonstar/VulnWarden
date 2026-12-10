@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VulnWarden</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>VulnWarden</h1>
+  <nav>
+    <a href="#overview" data-view="overview">Overview</a>
+    <a href="#settings" data-view="settings">Settings</a>
+  </nav>
+  <span id="version"></span>
+</header>
+<main>
+  <section id="overview" class="view">
+    <h2>Overview</h2>
+    <p class="muted">Vulnerability feeds and device scanning arrive in the next steps. Severity bands below show how findings will be grouped.</p>
+    <div id="band-cards" class="cards"></div>
+  </section>
+
+  <section id="settings" class="view" hidden>
+    <h2>Severity bands and patch deadlines</h2>
+    <p class="muted">Scores are normalised to 0–10 whatever source they come from. Ranges must not overlap.</p>
+    <table id="bands">
+      <thead><tr><th>Name</th><th>Min score</th><th>Max score</th><th>Patch within (days)</th><th>Colour</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="actions">
+      <button id="add-band" type="button">Add band</button>
+      <button id="save-bands" type="button" class="primary">Save bands</button>
+    </div>
+
+    <h2>General</h2>
+    <form id="general"></form>
+    <p id="status" role="status"></p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

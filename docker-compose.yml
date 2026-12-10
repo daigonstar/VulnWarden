@@ -1,0 +1,46 @@
+# VulnWarden: start with `docker compose up -d`, then open http://localhost:8080
+#
+# Only the web port is published. The database is reachable by the server
+# alone, on the internal network.
+#
+# Data persistence: by default the database lives in a Docker-managed named
+# volume. To keep it in a folder on the host instead (easier to back up),
+# set VW_DATA_PATH in .env, for example VW_DATA_PATH=./data/postgres
+
+services:
+  server:
+    build: ./server
+    image: vulnwarden/server:latest
+    restart: unless-stopped
+    ports:
+      - "${VW_PORT:-8080}:8080"
+    environment:
+      VW_DATABASE_URL: postgresql+psycopg://vulnwarden:${VW_DB_PASSWORD:?set VW_DB_PASSWORD in .env}@db:5432/vulnwarden
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [internal, public]
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vulnwarden
+      POSTGRES_DB: vulnwarden
+      POSTGRES_PASSWORD: ${VW_DB_PASSWORD:?set VW_DB_PASSWORD in .env}
+    volumes:
+      - ${VW_DATA_PATH:-vulnwarden-data}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vulnwarden -d vulnwarden"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [internal]
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  vulnwarden-data: {}
